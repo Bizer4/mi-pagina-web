@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Máquina de Ingresos IA - ¡Automatiza tu Riqueza!</title>
+    <!-- Carga de Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d0d1a; /* Base muy oscura */
+            color: #E2E8F0;
+        }
+        .cta-button {
+            transition: all 0.3s ease;
+            background: linear-gradient(90deg, #ffcc00 0%, #ff9900 100%);
+            box-shadow: 0 8px 25px rgba(255, 153, 0, 0.6);
+            color: #1a1a2e; /* Contraste fuerte */
+            animation: pulse 2s infinite;
+        }
+        .cta-button:hover {
+            transform: translateY(-3px) scale(1.03);
+            box-shadow: 0 10px 30px rgba(255, 153, 0, 0.8);
+        }
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.02); }
+        }
+        .countdown-segment {
+            background-color: #1a1a2e;
+            color: #ffcc00;
+            border-radius: 10px;
+            padding: 10px 15px;
+            font-size: 2.5rem;
+            font-weight: 900;
+            border: 2px solid #ffcc00;
+        }
+        .section-gradient {
+            background: linear-gradient(to top, #0d0d1a 0%, #1a1a2e 100%);
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 sm:p-8">
+
+    <!-- Configuración de Firebase y Variables Globales (NO TOCAR) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Variables Globales
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        let app, db, auth, userId = null, isAuthReady = false;
+
+        const LLM_MODEL = 'gemini-2.5-flash-preview-05-20';
+        const apiKey = "";
+        const apiUrlBase = `https://generativelanguage.googleapis.com/v1beta/models/${LLM_MODEL}:generateContent?key=${apiKey}`;
+
+        // Referencias del DOM para IA y Contador
+        const ideaInput = document.getElementById('idea-input');
+        const ideaBtn = document.getElementById('idea-btn');
+        const ideaOutput = document.getElementById('idea-output');
+        const aiError = document.getElementById('ai-error');
+        
+        const scriptOutput = document.getElementById('script-output');
+        const scriptBtn = document.getElementById('script-btn');
+        const scriptError = document.getElementById('script-error');
+
+        const chatInput = document.getElementById('chat-input');
+        const chatBtn = document.getElementById('chat-btn');
+        const chatOutput = document.getElementById('chat-output');
+        const chatError = document.getElementById('chat-error');
+        const countdownElement = document.getElementById('countdown-timer');
+
+        // --- FUNCIONES DE UTILIDAD ---
+
+        function showLoading(btn, originalText) {
+            btn.disabled = true;
+            btn.innerHTML = `<span class="flex items-center justify-center"><svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>Cargando...</span>`;
+        }
+
+        function hideLoading(btn, originalText) {
+            btn.disabled = false;
+            btn.innerHTML = originalText;
+        }
+        
+        // --- 1. SETUP DE FIREBASE Y AUTENTICACIÓN ---
+        
+        function initializeFirebase() {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('error'); // Set to 'debug' if troubleshooting
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (!user) {
+                        try {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                            userId = auth.currentUser?.uid || crypto.randomUUID();
+                        } catch (e) {
+                            console.error("Firebase Auth Error:", e);
+                            userId = crypto.randomUUID();
+                        }
+                    } else {
+                        userId = user.uid;
+                    }
+                    isAuthReady = true;
+                });
+            } catch (e) {
+                console.error("Error initializing Firebase:", e);
+            }
+        }
+        initializeFirebase();
+
+        // --- 2. LÓGICA DEL CONTADOR REGRESIVO (Escasez) ---
+
+        function updateCountdown() {
+            const now = new Date();
+            const tomorrow = new Date(now);
+            tomorrow.setDate(now.getDate() + 1);
+            tomorrow.setHours(0, 0, 0, 0); // Medianoche
+            
+            const diff = tomorrow.getTime() - now.getTime();
+            
+            const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+            const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+            const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+
+            if (countdownElement) {
+                countdownElement.innerHTML = `
+                    <span class="countdown-segment">${String(hours).padStart(2, '0')}</span>h
+                    <span class="countdown-segment">${String(minutes).padStart(2, '0')}</span>m
+                    <span class="countdown-segment">${String(seconds).padStart(2, '0')}</span>s
+                `;
+            }
+        }
+        
+        setInterval(updateCountdown, 1000);
+        updateCountdown();
+
+        // --- 3. FUNCIONES DE LLAMADA A LA IA (GEMINI) ---
+
+        async function callGemini(systemInstruction, userQuery) {
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemInstruction }] },
+            };
+
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    const response = await fetch(apiUrlBase, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+
+                    const result = await response.json();
+                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    
+                    if (text) {
+                        return text;
+                    } else {
+                        throw new Error("Respuesta de IA vacía o inesperada.");
+                    }
+                } catch (error) {
+                    console.error(`Attempt ${attempt + 1} failed:`, error);
+                    if (attempt === 2) throw new Error("No se pudo contactar a la IA. Inténtalo de nuevo más tarde.");
+                    await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 1000)); // Exponential Backoff
+                }
+            }
+        }
+
+        // Generador de Ideas de Negocio 
+        window.generateIdea = async () => {
+            const prompt = ideaInput.value.trim();
+            if (!prompt) {
+                ideaOutput.innerHTML = '<p class="text-red-400">Por favor, escribe un nicho o palabra clave para generar ideas.</p>';
+                return;
+            }
+
+            const originalText = 'Generar Idea IA';
+            ideaOutput.innerHTML = '';
+            aiError.classList.add('hidden');
+
+            try {
+                showLoading(ideaBtn, 'Generando...');
+                
+                const systemPrompt = `Actúa como un estratega de negocios con IA. Tu tarea es generar 3 ideas de negocio rentables y escalables usando la inteligencia artificial, basándote en la siguiente palabra clave. Debes responder SOLO con las ideas, formatéalas como una lista de Markdown.`;
+                const query = `Palabra clave/Nicho: "${prompt}". Genera 3 ideas de negocio enfocadas en automatización e ingresos pasivos.`;
+                
+                const result = await callGemini(systemPrompt, query);
+                
+                ideaOutput.innerHTML = marked.parse(result);
+            } catch (error) {
+                aiError.textContent = `Error: ${error.message}`;
+                aiError.classList.remove('hidden');
+                ideaOutput.innerHTML = '<p class="text-slate-400 italic">No se pudo generar la idea. Revisa la consola para más detalles.</p>';
+            } finally {
+                hideLoading(ideaBtn, originalText);
+            }
+        }
+
+        // Generador de Guiones Virales 
+        window.generateScript = async () => {
+            const originalText = 'Generar Guion de Video Viral';
+            scriptOutput.innerHTML = '';
+            scriptError.classList.add('hidden');
+
+            try {
+                showLoading(scriptBtn, 'Generando Guion...');
+                
+                const systemPrompt = `Actúa como un experto en marketing de performance y guiones virales para TikTok/Reels. Crea un guion corto (máx 45 segundos) enfocado en la urgencia y el deseo de dejar el trabajo tradicional, usando el producto "Máquina de Ingresos IA" como la solución. Usa lenguaje directo, ganchos fuertes y un CTA irresistible al final.`;
+                const query = `Genera un guion de video viral de afiliación para el curso "Máquina de Ingresos IA" que vende automatización y libertad financiera. Incluye el texto de la Voz en Off y las instrucciones de cámara/texto en pantalla.`;
+                
+                const result = await callGemini(systemPrompt, query);
+                
+                scriptOutput.innerHTML = marked.parse(result);
+            } catch (error) {
+                scriptError.textContent = `Error: ${error.message}`;
+                scriptError.classList.remove('hidden');
+                scriptOutput.innerHTML = '<p class="text-slate-400 italic">No se pudo generar el guion. Inténtalo de nuevo.</p>';
+            } finally {
+                hideLoading(scriptBtn, originalText);
+            }
+        }
+
+        // Chat de Preguntas y Respuestas (FAQ)
+        window.askQuestion = async () => {
+            const question = chatInput.value.trim();
+            if (!question) return;
+
+            const originalText = 'Responder (Asistente IA)';
+            chatOutput.innerHTML = `<div class="text-center py-2"><svg class="animate-spin h-5 w-5 mx-auto text-emerald-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg></div>`;
+            chatError.classList.add('hidden');
+            chatInput.value = '';
+
+            try {
+                showLoading(chatBtn, 'Pensando...');
+                
+                const systemPrompt = `Actúa como un experto de ventas y soporte del curso "Máquina de Ingresos IA". Responde a la pregunta del usuario de manera amigable, concisa y persuasiva, siempre reforzando el valor de la automatización y dirigiendo sutilmente al usuario a comprar el curso.`;
+                const query = `Pregunta del cliente: "${question}"`;
+                
+                const result = await callGemini(systemPrompt, query);
+                
+                chatOutput.innerHTML = marked.parse(result);
+            } catch (error) {
+                chatError.textContent = `Error al obtener respuesta: ${error.message}`;
+                chatError.classList.remove('hidden');
+                chatOutput.innerHTML = '<p class="text-red-400">Lo sentimos, no pudimos procesar tu pregunta en este momento.</p>';
+            } finally {
+                hideLoading(chatBtn, originalText);
+            }
+        }
+
+        // --- 4. Carga de Marked (Para formatear respuestas de IA) ---
+        const script = document.createElement('script');
+        script.src = "https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js";
+        script.onload = () => {
+            console.log("Marked library loaded.");
+            window.marked = marked.marked;
+        };
+        document.head.appendChild(script);
+
+    </script>
+
+    <!-- CUERPO DE LA LANDING PAGE -->
+    <div class="max-w-6xl mx-auto py-4">
+
+        <!-- HEADER Y GANCHO PRINCIPAL -->
+        <header class="text-center mb-12 py-8 bg-[#1a1a2e] rounded-xl shadow-2xl">
+            <p class="text-xl font-medium text-emerald-400 mb-4 uppercase tracking-widest animate-pulse">OFERTA DE LANZAMIENTO</p>
+            
+            <h1 class="text-6xl md:text-8xl font-extrabold text-white leading-tight mb-4">
+                La <span class="text-yellow-400">Máquina</span> que Genera <span class="text-yellow-400">Ingresos IA</span>
+            </h1>
+            <h2 class="text-3xl md:text-5xl text-slate-300 font-light mb-8">
+                Automatiza el 90% de tu negocio y alcanza la <span class="font-black text-white">Libertad Financiera 24/7.</span>
+            </h2>
+            
+            <!-- CONTADOR DE URGENCIA -->
+            <div class="bg-red-700/90 p-6 rounded-xl shadow-inner max-w-lg mx-auto mb-8 border-4 border-red-500">
+                <p class="text-2xl font-black text-white mb-4">¡Este Precio de Descuento Caduca Hoy!</p>
+                <div id="countdown-timer" class="flex justify-center space-x-3 text-white">
+                    <!-- El temporizador se actualiza aquí -->
+                </div>
+            </div>
+
+            <!-- BOTÓN CTA PRINCIPAL -->
+            <a href="https://tucurso.hotmart.com" 
+               class="cta-button inline-block px-16 py-6 text-3xl font-black rounded-full uppercase transition duration-300">
+               SÍ, QUIERO MI MÁQUINA DE INGRESOS IA
+            </a>
+            <p class="mt-4 text-lg font-semibold text-emerald-300">Acceso Inmediato + 7 Días de Garantía Cero Riesgo.</p>
+        </header>
+
+        <!-- SECCIÓN 2: TRANSFORMACIÓN (EL POR QUÉ COMPRAR) -->
+        <section class="mb-16 py-12 section-gradient rounded-xl shadow-inner">
+            <h3 class="text-4xl font-bold text-center mb-12 text-white">
+                El Mayor Error que Cometes Hoy
+            </h3>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-8 px-4">
+                
+                <div class="bg-slate-900 p-6 rounded-xl border-t-4 border-red-500 transform hover:scale-[1.03] transition duration-300 shadow-xl">
+                    <p class="text-6xl mb-4">⏰</p>
+                    <h4 class="text-2xl font-semibold mb-2 text-red-400">Tiempo por Dinero</h4>
+                    <p class="text-slate-400">Sigues intercambiando tu tiempo (limitado) por dinero (lineal). La IA te permite **multiplicar** tus horas de trabajo sin esfuerzo.</p>
+                </div>
+
+                <div class="bg-slate-900 p-6 rounded-xl border-t-4 border-red-500 transform hover:scale-[1.03] transition duration-300 shadow-xl">
+                    <p class="text-6xl mb-4">💸</p>
+                    <h4 class="text-2xl font-semibold mb-2 text-red-400">Dependencia Total</h4>
+                    <p class="text-slate-400">Tu ingreso se detiene en cuanto dejas de trabajar. Aprenderás a crear sistemas que generan ventas, contenido y tráfico mientras duermes.</p>
+                </div>
+
+                <div class="bg-slate-900 p-6 rounded-xl border-t-4 border-red-500 transform hover:scale-[1.03] transition duration-300 shadow-xl">
+                    <p class="text-6xl mb-4">🤯</p>
+                    <h4 class="text-2xl font-semibold mb-2 text-red-400">Complejidad Excesiva</h4>
+                    <p class="text-slate-400">Crees que la automatización es para programadores. Te mostraremos las herramientas **No-Code** de IA más sencillas del mercado.</p>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- SECCIÓN 3: CURRÍCULUM DETALLADO (Justificación del Precio) -->
+        <section class="mb-16">
+            <h3 class="text-5xl font-black text-center mb-12 text-yellow-400">
+                El Plan de 5 Pasos para la Automatización Total
+            </h3>
+            
+            <div class="space-y-6">
+                <!-- Módulo 1 -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-lg border-l-4 border-emerald-400 transition hover:bg-slate-800">
+                    <h4 class="text-2xl font-bold text-white mb-2">MÓDULO 1: Fundamentos y Mentalidad de la Riqueza IA</h4>
+                    <p class="text-slate-400">Cómo identificar nichos de alta rentabilidad que la IA hace escalables. Evitar errores comunes y configurar tu entorno de trabajo para la máxima eficiencia.</p>
+                </div>
+                <!-- Módulo 2 -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-lg border-l-4 border-emerald-400 transition hover:bg-slate-800">
+                    <h4 class="text-2xl font-bold text-white mb-2">MÓDULO 2: La Triple Máquina de Contenido Automatizado</h4>
+                    <p class="text-slate-400">Creación masiva de contenido para YouTube, TikTok y Blogs usando 3 herramientas de IA. De idea a video viral en 10 minutos, sin grabar tu voz ni tu cara.</p>
+                </div>
+                <!-- Módulo 3 -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-lg border-l-4 border-emerald-400 transition hover:bg-slate-800">
+                    <h4 class="text-2xl font-bold text-white mb-2">MÓDULO 3: El Sistema de Ventas Silencioso (Afiliación IA)</h4>
+                    <p class="text-slate-400">Configuración de funnels de ventas 100% impulsados por IA. Aprende a promocionar productos de otros y llevarte comisiones mientras estás en la playa. **Tu primer ingreso pasivo garantizado.**</p>
+                </div>
+                <!-- Módulo 4 -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-lg border-l-4 border-emerald-400 transition hover:bg-slate-800">
+                    <h4 class="text-2xl font-bold text-white mb-2">MÓDULO 4: Escalamiento y Tráfico Infinito</h4>
+                    <p class="text-slate-400">Técnicas avanzadas para multiplicar tus ingresos automatizados. Cómo usar la IA para optimizar anuncios y encontrar audiencias masivas sin gastar de más.</p>
+                </div>
+                <!-- Módulo 5 (BONUS) -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-lg border-l-4 border-red-500 transition hover:bg-slate-800">
+                    <h4 class="text-2xl font-bold text-red-400 mb-2">MÓDULO 5 (BONUS): Modelos de Negocio IA de Alto Valor</h4>
+                    <p class="text-slate-400">Profundiza en la creación de Agencias de IA (AI-SaaS) y la venta de servicios de automatización a negocios locales. Gana comisiones de 4 cifras.</p>
+                </div>
+            </div>
+            
+            <div class="text-center mt-10">
+                <a href="https://tucurso.hotmart.com" 
+                   class="cta-button inline-block px-12 py-5 text-2xl font-black rounded-full uppercase">
+                   ¡ACCESO INMEDIATO AL CURRÍCULUM COMPLETO!
+                </a>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 4: DEMOSTRACIÓN DE VALOR CON IA (Generador de Ideas) -->
+        <section class="bg-[#1a1a2e] p-8 rounded-xl shadow-2xl border-4 border-yellow-400/50 mb-16">
+            <h3 class="text-3xl font-bold text-center mb-6 text-yellow-400">
+                🤖 Demo en Vivo: Genera Ideas de Negocio con IA
+            </h3>
+            <p class="text-slate-300 text-center mb-6">
+                Te mostramos el poder de la IA. Escribe tu nicho y obtén **3 ideas de negocio automatizables** al instante.
+            </p>
+
+            <div class="flex flex-col sm:flex-row gap-4 mb-4">
+                <input type="text" id="idea-input" placeholder="Ej: Recetas Veganas, Cuidado de Perros, Servicios de SEO..."
+                       class="flex-grow p-4 rounded-lg bg-slate-700 text-white placeholder-slate-500 border border-slate-600 focus:ring-yellow-500 focus:border-yellow-500">
+                
+                <button onclick="generateIdea()" id="idea-btn"
+                        class="px-8 py-4 bg-yellow-600 rounded-lg font-bold hover:bg-yellow-700 transition duration-200 whitespace-nowrap text-slate-900">
+                    Generar Idea IA
+                </button>
+            </div>
+
+            <div id="ai-error" class="hidden text-sm p-3 bg-red-900 rounded-lg text-red-300 mb-4"></div>
+
+            <div id="idea-output" class="mt-4 p-5 rounded-lg bg-slate-900 border border-slate-700 min-h-[100px] text-slate-200">
+                <p class="text-slate-400 italic">Aquí aparecerán las 3 ideas de negocio accionables. ¡Adelante, prueba!</p>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 5: OFERTA Y ANCLAJE DE PRECIO (El Cierre) -->
+        <section class="mb-16 text-center">
+            <h3 class="text-5xl font-black text-white mb-6">
+                ¿Cuánto vale tu libertad?
+            </h3>
+            <p class="text-2xl text-slate-300 mb-10">
+                El valor real de la **Máquina de Ingresos IA** y las herramientas que aprenderás es de:
+            </p>
+
+            <div class="max-w-xl mx-auto bg-slate-900 p-8 rounded-2xl shadow-2xl border-4 border-emerald-400">
+                <p class="text-4xl font-extrabold text-red-500 line-through mb-4">Precio Regular: $497 USD</p>
+                <p class="text-5xl font-extrabold text-emerald-400 mb-6">
+                    🚨 ¡SOLO HOY POR EL LANZAMIENTO!
+                </p>
+                <div class="flex justify-center items-end space-x-2">
+                    <span class="text-7xl font-black text-yellow-400">$97</span>
+                    <span class="text-3xl font-bold text-white">USD</span>
+                </div>
+                <p class="text-lg text-slate-400 mt-2">Acceso de por vida, todas las actualizaciones futuras incluidas.</p>
+
+                <a href="https://tucurso.hotmart.com" 
+                   class="cta-button inline-block w-full mt-8 px-10 py-5 text-3xl font-black rounded-full uppercase">
+                   COMPRAR AHORA POR $97 USD
+                </a>
+            </div>
+            <p class="mt-6 text-xl text-red-400 font-bold">¡Recuerda! El contador de arriba está corriendo...</p>
+        </section>
+
+        <!-- SECCIÓN 6: GARANTÍA (Reversión de Riesgo) -->
+        <section class="mb-16">
+            <div class="max-w-3xl mx-auto bg-slate-900 p-8 rounded-xl shadow-2xl border-4 border-red-500 text-center">
+                <svg class="w-16 h-16 text-red-500 mx-auto mb-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"></path></svg>
+                <h3 class="text-4xl font-black text-white mb-4">
+                    GARANTÍA DE CERO RIESGO (7 DÍAS)
+                </h3>
+                <p class="text-xl text-slate-300">
+                    Si sigues los módulos, creas tu primera máquina de ingresos y, por alguna razón, sientes que no es para ti, te **devolvemos el 100% de tu dinero**.
+                </p>
+                <p class="text-lg font-bold text-red-400 mt-4">
+                    Tienes 7 días para probar todo el contenido. No tienes nada que perder y una máquina de ingresos que ganar.
+                </p>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 7: PRUEBA SOCIAL Y CHAT DE SOPORTE -->
+        <section class="mb-16 section-gradient py-12 px-4 rounded-xl">
+            <h3 class="text-4xl font-bold text-center mb-12 text-white">
+                Testimonios Reales y Soporte Inmediato
+            </h3>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <!-- Columna de Testimonios -->
+                <div class="space-y-6">
+                    <div class="bg-slate-800 p-6 rounded-xl shadow-lg border-l-4 border-yellow-400">
+                        <p class="text-xl italic mb-4 text-slate-200">"Mi sueldo se volvió mi ingreso secundario. En 4 semanas, la IA me genera $2,500 extra sin tocar el teclado. Esto es el futuro, y está aquí."</p>
+                        <div class="font-bold text-white">- Ricardo M. (Emprendedor Digital)</div>
+                    </div>
+                    <div class="bg-slate-800 p-6 rounded-xl shadow-lg border-l-4 border-yellow-400">
+                        <p class="text-xl italic mb-4 text-slate-200">"El módulo de tráfico infinito fue una locura. Antes luchaba por 100 visitas, ahora la IA me manda miles. Herramientas simples, resultados exponenciales."</p>
+                        <div class="font-bold text-white">- Sofía G. (Creadora de Contenido)</div>
+                    </div>
+                    
+                </div>
+
+                <!-- Columna del Chat IA -->
+                <div class="bg-slate-900 p-6 rounded-xl shadow-inner border border-slate-700">
+                    <h4 class="text-xl font-bold text-emerald-400 mb-4">Pregúntale a nuestro Asistente de Ventas IA</h4>
+                    
+                    <div id="chat-output" class="bg-slate-800 p-3 rounded-lg min-h-[150px] mb-4 text-slate-300 overflow-y-auto max-h-[200px]">
+                        <p class="text-slate-400 italic">Escribe tu pregunta para que el Asistente IA te responda inmediatamente...</p>
+                    </div>
+                    
+                    <div id="chat-error" class="hidden text-sm p-2 bg-red-900 rounded-lg text-red-300 mb-4"></div>
+
+                    <input type="text" id="chat-input" placeholder="Ej: ¿Qué pasa si no sé nada de IA? ¿Puedo pagar a cuotas?"
+                           class="w-full p-3 mb-3 rounded-lg bg-slate-700 text-white placeholder-slate-500 border border-slate-600 focus:ring-emerald-500 focus:border-emerald-500"
+                           onkeypress="if(event.key === 'Enter') askQuestion()">
+                    
+                    <button onclick="askQuestion()" id="chat-btn"
+                            class="w-full p-3 bg-emerald-600 rounded-lg font-bold hover:bg-emerald-700 transition duration-200">
+                        Enviar Pregunta
+                    </button>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- PIE DE PÁGINA Y CTA FINAL -->
+        <footer class="text-center pt-10 pb-6 border-t border-slate-700">
+            <h3 class="text-4xl font-black mb-6 text-white">
+                No dejes que la oportunidad se esfume.
+            </h3>
+            <p class="text-xl text-slate-300 mb-6">
+                El precio subirá a $497 USD cuando el contador llegue a cero.
+            </p>
+            <a href="https://tucurso.hotmart.com" 
+               class="cta-button inline-block px-16 py-6 text-3xl font-black rounded-full uppercase">
+               QUIERO MI ACCESO DE POR VIDA POR $97
+            </a>
+            <p class="mt-4 text-sm text-slate-500">
+                Máquina de Ingresos IA - Política de Privacidad | Términos de Servicio
+            </p>
+        </footer>
+
+    </div>
+</body>
+</html>
